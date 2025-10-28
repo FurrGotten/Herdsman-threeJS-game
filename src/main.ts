@@ -40,12 +40,17 @@ class Hero {
             this.mesh.position.x += this.velocity.x * dt;
             this.mesh.position.y += this.velocity.y * dt;
         }
+        this.mesh.position.x = Math.max(-WIDTH / 2 + 40, Math.min(WIDTH / 2 - 40, this.mesh.position.x));
+        this.mesh.position.y = Math.max(-HEIGHT / 2 + 40, Math.min(HEIGHT / 2 - 40, this.mesh.position.y));
     }
 }
 
 class Animal {
     mesh: THREE.Mesh;
     following = false;
+    patrolTarget: THREE.Vector2 | null = null;
+    patrolSpeed = 50; // px/sec
+    patrolRange = 400;
 
     constructor(public scene: THREE.Scene, public id: number, public pos: THREE.Vector2) {
         const g = new THREE.CircleGeometry(12, 18);
@@ -53,10 +58,39 @@ class Animal {
         this.mesh = new THREE.Mesh(g, m);
         this.mesh.position.set(pos.x, pos.y, 0.5);
         scene.add(this.mesh);
+        this.pickNewPatrolTarget();
     }
 
     setPosition(v: THREE.Vector2) {
         this.mesh.position.set(v.x, v.y, 0.5);
+    }
+
+    pickNewPatrolTarget(bounds?: { left: number; right: number; top: number; bottom: number }) {
+        if (!bounds) {
+            const offsetX = (Math.random() - 0.5) * this.patrolRange;
+            const offsetY = (Math.random() - 0.5) * this.patrolRange;
+            this.patrolTarget = new THREE.Vector2(this.mesh.position.x + offsetX, this.mesh.position.y + offsetY);
+            return;
+        }
+
+        // pick a random target inside bounds
+        const x = Math.random() * (bounds.right - bounds.left) + bounds.left;
+        const y = Math.random() * (bounds.top - bounds.bottom) + bounds.bottom;
+        this.patrolTarget = new THREE.Vector2(x, y);
+    }
+
+    patrol(dt: number) {
+        if (this.following || !this.patrolTarget) return;
+        const pos = new THREE.Vector2(this.mesh.position.x, this.mesh.position.y);
+        const dir = new THREE.Vector2().subVectors(this.patrolTarget, pos);
+        const dist = dir.length();
+        if (dist < 10) {
+            this.pickNewPatrolTarget();
+            return;
+        }
+        dir.normalize().multiplyScalar(this.patrolSpeed * dt);
+        this.mesh.position.x += dir.x;
+        this.mesh.position.y += dir.y;
     }
 }
 
@@ -64,6 +98,13 @@ class Game {
     scene: THREE.Scene;
     camera: THREE.OrthographicCamera;
     renderer: THREE.WebGLRenderer;
+    safeBoundDistance = 20;
+    worldBounds = {
+        left: -WIDTH / 2 + this.safeBoundDistance,
+        right: WIDTH / 2 - this.safeBoundDistance,
+        top: HEIGHT / 2 - this.safeBoundDistance,
+        bottom: -HEIGHT / 2 + this.safeBoundDistance,
+    };
     hero: Hero;
     animals: Animal[] = [];
     group: Animal[] = [];
@@ -77,6 +118,9 @@ class Game {
     pointerDown = false;
     pointerPos = new THREE.Vector2();
     lastTime = performance.now();
+    spawnTimer = 0;
+    nextSpawnTime = 0;
+    maxAnimals = 12;
 
     constructor() {
         this.scene = new THREE.Scene();
@@ -119,10 +163,23 @@ class Game {
     }
 
     spawnAnimal() {
-        const x = (Math.random() * (WIDTH - 200) - (WIDTH - 200) / 2);
-        const y = (Math.random() * (HEIGHT - 200) - (HEIGHT - 200) / 2);
+        const margin = this.safeBoundDistance;
+        const x = Math.random() * (this.worldBounds.right - this.worldBounds.left - margin * 2) + this.worldBounds.left + margin;
+        const y = Math.random() * (this.worldBounds.top - this.worldBounds.bottom - margin * 2) + this.worldBounds.bottom + margin;
+
         const a = new Animal(this.scene, Date.now() + Math.random() * 1000, new THREE.Vector2(x, y));
         this.animals.push(a);
+    }
+
+    updateSpawner(dt: number) {
+        this.spawnTimer += dt;
+        if (this.spawnTimer >= this.nextSpawnTime) {
+            this.spawnTimer = 0;
+            this.nextSpawnTime = 3 + Math.random() * 2;
+            if (this.animals.length < this.maxAnimals) {
+                this.spawnAnimal();
+            }
+        }
     }
 
     setupInputs() {
@@ -143,7 +200,7 @@ class Game {
         window.addEventListener('pointerup', (e) => {
             this.pointerDown = false;
             const wp = this.screenToWorld(e.clientX, e.clientY);
-            this.hero.target = wp.clone(); // move to release point
+            this.hero.target = wp.clone();
         });
 
         window.addEventListener('keydown', (e) => {
@@ -163,13 +220,18 @@ class Game {
     }
 
     screenToWorld(clientX: number, clientY: number) {
-        // Convert DOM coordinates to world coordinates for orthographic camera setup where center is (0,0)
+        // Convert DOM coordinates to world coordinates
         const rect = this.renderer.domElement.getBoundingClientRect();
         const x = clientX - rect.left;
         const y = clientY - rect.top;
         const worldX = x - rect.width / 2;
         const worldY = rect.height / 2 - y;
         return new THREE.Vector2(worldX, worldY);
+    }
+
+    clampToWorld(pos: THREE.Vector2) {
+        pos.x = Math.max(this.worldBounds.left, Math.min(this.worldBounds.right, pos.x));
+        pos.y = Math.max(this.worldBounds.bottom, Math.min(this.worldBounds.top, pos.y));
     }
 
     loop() {
@@ -180,6 +242,7 @@ class Game {
         this.handleKeyboard(dt);
         this.hero.update(dt);
         this.updateAnimals(dt);
+        this.updateSpawner(dt);
         this.renderer.render(this.scene, this.camera);
         requestAnimationFrame(this.loop.bind(this));
     }
@@ -198,6 +261,14 @@ class Game {
 
     updateAnimals(dt: number) {
         // detect animals near hero to join group
+        for (const a of this.animals) {
+            a.patrol(dt);
+            // ensure patrol target stays inside world
+            if (!a.following && a.patrolTarget) {
+                a.patrolTarget.x = Math.max(this.worldBounds.left, Math.min(this.worldBounds.right, a.patrolTarget.x));
+                a.patrolTarget.y = Math.max(this.worldBounds.bottom, Math.min(this.worldBounds.top, a.patrolTarget.y));
+            }
+        }
         const heroPos = new THREE.Vector2(this.hero.mesh.position.x, this.hero.mesh.position.y);
         for (const a of this.animals) {
             if (this.group.includes(a)) continue;
@@ -206,6 +277,9 @@ class Game {
                 a.following = true;
                 this.group.push(a);
             }
+            const pos = new THREE.Vector2(a.mesh.position.x, a.mesh.position.y);
+            this.clampToWorld(pos);
+            a.setPosition(pos);
         }
 
         // move following animals in formation behind hero
