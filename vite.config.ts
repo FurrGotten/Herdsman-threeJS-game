@@ -1,6 +1,10 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  root: '.',
-  server: { open: true },
+    base: '/Herdsman-threeJS-game/',
+    root: '.',
+    build: {
+        outDir: 'dist',
+    },
+    server: { open: true },
 });
